@@ -20,6 +20,7 @@ use Waaseyaa\Config\ConfigFactory;
 use Waaseyaa\Config\ConfigFactoryInterface;
 use Waaseyaa\Config\Storage\MemoryStorage;
 use Waaseyaa\Database\DBALDatabase;
+use Waaseyaa\Entity\Concurrency\EntityMutationToken;
 use Waaseyaa\Entity\ContentEntityBase;
 use Waaseyaa\Entity\EntityTypeInterface;
 use Waaseyaa\Entity\EntityTypeManager;
@@ -221,6 +222,55 @@ final class WorkingCopyPointerAwarenessFlowTest extends TestCase
         self::assertSame('Patched draft title', $anonGetDoc4->data->attributes['title']);
         $anonBody4 = json_encode($anonGetDoc4->toArray(), JSON_THROW_ON_ERROR);
         self::assertNotSame($anonBody1, $anonBody4, 'Anonymous GET must now reflect the promoted content.');
+    }
+
+    #[Test]
+    public function published_saves_return_the_token_for_the_promoted_revision(): void
+    {
+        [$entityTypeManager, , $transitionService, $accountContext] = $this->bootWiredProviders();
+        $repository = $entityTypeManager->getRepository('node');
+        $editor = $this->account(11, ['administer nodes', 'use editorial_forward transition publish']);
+        $accountContext->set($editor);
+
+        $node = new Node(['title' => 'Original title', 'type' => 'article', 'slug' => 'original-title']);
+        $node->enforceIsNew();
+        $repository->save($node);
+        $id = (string) $node->id();
+        $transitionService->transition($node, 'publish', $editor);
+
+        $access = new EntityAccessHandler([new NodeAccessPolicy(), new PublishedContentAccessPolicy($entityTypeManager)]);
+        $controller = new JsonApiController($entityTypeManager, new ResourceSerializer($entityTypeManager), $access, $editor);
+        $initial = $repository->loadWorkingCopy($id);
+        self::assertInstanceOf(Node::class, $initial);
+        $token = $initial->mutationToken();
+        self::assertInstanceOf(EntityMutationToken::class, $token);
+        $initialToken = $token;
+
+        foreach (['First published edit', 'Second published edit'] as $title) {
+            $response = $controller->update('node', $id, [
+                'data' => ['type' => 'node', 'attributes' => ['title' => $title]],
+            ], $token);
+            self::assertSame(200, $response->statusCode);
+            self::assertInstanceOf(JsonApiResource::class, $response->data);
+            $responseToken = $response->data->meta['mutation_token'] ?? null;
+            self::assertIsString($responseToken);
+
+            $workingCopy = $repository->loadWorkingCopy($id);
+            $published = $repository->loadPublishedRevision($id);
+            self::assertInstanceOf(Node::class, $workingCopy);
+            self::assertInstanceOf(Node::class, $published);
+            self::assertSame($title, $published->getTitle());
+            self::assertSame($workingCopy->getRevisionId(), $published->getRevisionId());
+            self::assertSame($workingCopy->mutationToken()?->toOpaqueString(), $responseToken);
+            $token = EntityMutationToken::fromOpaqueString($responseToken);
+            self::assertSame($token->toStrongEtag(), $response->headers['ETag'] ?? null);
+        }
+
+        $stale = $controller->update('node', $id, [
+            'data' => ['type' => 'node', 'attributes' => ['title' => 'Stale edit']],
+        ], $initialToken);
+        self::assertSame(412, $stale->statusCode);
+        self::assertSame('Second published edit', $repository->loadPublishedRevision($id)?->get('title'));
     }
 
     #[Test]
