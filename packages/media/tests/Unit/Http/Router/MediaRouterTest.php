@@ -24,12 +24,13 @@ final class MediaRouterTest extends TestCase
     private function createRouter(
         string $projectRoot = '/tmp/test-project',
         array $config = [],
+        ?\Closure $bundleExists = null,
     ): MediaRouter {
         return new MediaRouter(
             $projectRoot,
             $config,
             accessHandler: new EntityAccessHandler([new MediaAccessPolicy()]),
-            bundleExists: static fn(string $bundle): bool => in_array($bundle, ['image', 'private_document'], true),
+            bundleExists: $bundleExists ?? static fn(string $bundle): bool => in_array($bundle, ['image', 'private_document'], true),
         );
     }
 
@@ -208,6 +209,47 @@ final class MediaRouterTest extends TestCase
         self::assertSame(['image/png', 'application/pdf'], $decoded['meta']['constraints']['allowed_mime_types']);
         self::assertStringNotContainsString($privateRoot, $response->getContent());
         self::assertArrayNotHasKey('files_root', $decoded['meta']['constraints']);
+    }
+
+    #[Test]
+    public function bundle_constraints_narrow_global_constraints_for_discovery_and_upload(): void
+    {
+        [$tmpDir, $filesRoot] = $this->makeUploadWorkspace();
+        $router = $this->createRouter(config: [
+            'files_root' => $filesRoot,
+            'upload_allowed_mime_types' => ['image/*', 'application/pdf'],
+            'upload_allowed_mime_types_by_bundle' => [
+                'image' => ['image/png', 'text/plain'],
+                'document' => ['application/pdf'],
+                'disabled' => [],
+            ],
+        ], bundleExists: static fn(string $bundle): bool => in_array($bundle, ['image', 'document', 'disabled', 'file'], true));
+
+        try {
+            $constraints = $router->handle(Request::create('/api/media/upload?bundle=image', 'GET'));
+            $decoded = json_decode($constraints->getContent(), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame(['image/png'], $decoded['meta']['constraints']['allowed_mime_types']);
+
+            $pdf = $tmpDir . '/pdf';
+            file_put_contents($pdf, "%PDF-1.4\n");
+            $response = $router->handle($this->makeUploadRequest($pdf, 'poster.png', 'image/png'));
+            self::assertSame(415, $response->getStatusCode());
+            self::assertSame([], array_values(array_diff(scandir($filesRoot), ['.', '..'])));
+
+            $response = $router->handle($this->makeUploadRequest($pdf, 'poster.pdf', 'application/pdf', 'document'));
+            self::assertSame(201, $response->getStatusCode());
+
+            $png = $tmpDir . '/png';
+            file_put_contents($png, $this->pngBytes());
+            self::assertSame(415, $router->handle($this->makeUploadRequest($png, 'poster.png', 'image/png', 'document'))->getStatusCode());
+            self::assertSame(415, $router->handle($this->makeUploadRequest($png, 'poster.png', 'image/png', 'disabled'))->getStatusCode());
+            self::assertSame(201, $router->handle($this->makeUploadRequest($png, 'poster.png', 'image/png'))->getStatusCode());
+
+            file_put_contents($pdf, "%PDF-1.4\n");
+            self::assertSame(201, $router->handle($this->makeUploadRequest($pdf, 'poster.pdf', 'application/pdf', 'file'))->getStatusCode());
+        } finally {
+            (new Filesystem())->remove($tmpDir);
+        }
     }
 
     #[Test]

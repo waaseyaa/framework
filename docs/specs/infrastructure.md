@@ -2179,6 +2179,16 @@ Optional follow-ups (full header map API, lazy adapter, JSON:API adoption) are t
 | `SearchRouter` | `search.semantic` | Semantic search via embedding storage |
 | `MediaRouter` (`Waaseyaa\Media\Http\Router`) | `media.upload` | Authenticated `GET /api/media/upload` exposes only safe size/MIME constraints; authenticated `POST` retains the existing multipart upload with `access media` plus bundle-specific create access enforced before persistence. File validation includes size limits, sanitization, and move error handling (`MediaServiceProvider`). MIME validation is **sniff-only and fail-closed** (2026-07-01 WP4 hardening): the type is detected from file contents via `UploadHandler::detectMimeType()` (ext-fileinfo) — the client-declared MIME is never consulted (Symfony `getMimeType()` is not called; symfony/mime is not installed), and undetectable types are rejected 415 (`File type could not be verified.`). Allowlist matching is shared with `UploadHandler` (`mimeTypeMatches()`, exact + `type/*` wildcards). Default allowlist deliberately EXCLUDES `image/svg+xml` (script-capable; `/files/` serving adds no attachment/nosniff headers) and `application/octet-stream` (finfo's answer for any unrecognized binary); sites opt back in explicitly via `upload_allowed_mime_types`. The stored `File.mimeType` is the sniffed type. |
 | `MediaDownloadRouter` (`Waaseyaa\Media\Http\Router`) | `media.download`, `media.view` | Both routes resolve numeric IDs or bounded UUIDs, require the same entity `view` decision before audited `source_uri` access, confine `public://` paths under the configured files root, and collapse every denial/absence to the same 404. `/download` retains top-level document-navigation compatibility. `/view` is an explicit same-origin iframe surface: only content-sniffed `application/pdf` becomes inline; all other MIME types remain attachments regardless of navigation headers. The kernel's canonical response policy supplies `SAMEORIGIN` and `nosniff` without replacing a deployment CSP. Both return complete 200 bodies and advertise `Accept-Ranges: none`. |
+
+Media uploads support the top-level `upload_allowed_mime_types_by_bundle`
+configuration map. Keys are registered Media bundle IDs and values are lists
+of exact MIME types. Each list narrows the global upload allowlist. A missing
+entry inherits the global allowlist, and an empty list admits no uploads.
+`GET /api/media/upload?bundle=image` returns the effective constraints for a
+selected bundle in the same shape as the global query. POST applies the same
+effective constraints to the MIME detected from file contents before writing
+bytes or metadata.
+
 | `GraphQlRouter` (`Waaseyaa\GraphQL\Http\Router`) | `graphql.endpoint` | GraphQL query/mutation execution (`GraphQlServiceProvider`) |
 | `McpRouter` | `mcp.endpoint` | MCP JSON-RPC endpoint |
 | `SsrRouter` (`Waaseyaa\SSR\Http\Router`) | `render.page` | Server-side page rendering (`SsrServiceProvider`) |

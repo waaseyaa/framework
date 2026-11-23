@@ -42,7 +42,9 @@ final class MediaRouter implements DomainRouterInterface
     public function handle(Request $request): Response
     {
         if ($request->isMethod('GET')) {
-            return $this->uploadConstraintsResponse();
+            $bundle = $request->query->all()['bundle'] ?? null;
+
+            return $this->uploadConstraintsResponse(is_string($bundle) ? $bundle : null);
         }
 
         $ctx = WaaseyaaContext::fromRequest($request);
@@ -107,7 +109,7 @@ final class MediaRouter implements DomainRouterInterface
         }
 
         $filesRoot = $this->resolveFilesRootDir();
-        $allowedMimeTypes = $this->resolveAllowedUploadMimeTypes();
+        $allowedMimeTypes = $this->resolveAllowedUploadMimeTypes($bundle);
         $uploadHandler = $this->uploadHandler ?? new UploadHandler($filesRoot, $allowedMimeTypes);
 
         // Fail closed: only the content sniff (ext-fileinfo via UploadHandler)
@@ -183,14 +185,14 @@ final class MediaRouter implements DomainRouterInterface
         return $this->jsonApiResponse(201, ['jsonapi' => ['version' => '1.1'], 'data' => $fileData]);
     }
 
-    private function uploadConstraintsResponse(): Response
+    private function uploadConstraintsResponse(?string $bundle): Response
     {
         return $this->jsonApiResponse(200, [
             'jsonapi' => ['version' => '1.1'],
             'meta' => [
                 'constraints' => [
                     'max_bytes' => $this->resolveUploadMaxBytes(),
-                    'allowed_mime_types' => $this->resolveAllowedUploadMimeTypes(),
+                    'allowed_mime_types' => $this->resolveAllowedUploadMimeTypes($bundle),
                 ],
             ],
         ]);
@@ -227,7 +229,31 @@ final class MediaRouter implements DomainRouterInterface
     /**
      * @return list<string>
      */
-    public function resolveAllowedUploadMimeTypes(): array
+    public function resolveAllowedUploadMimeTypes(?string $bundle = null): array
+    {
+        $global = $this->globalAllowedUploadMimeTypes();
+        $byBundle = $this->config['upload_allowed_mime_types_by_bundle'] ?? [];
+        if ($bundle === null || !is_array($byBundle) || !array_key_exists($bundle, $byBundle)) {
+            return $global;
+        }
+        $configured = $byBundle[$bundle];
+        if (!is_array($configured)) {
+            return [];
+        }
+
+        $allowed = [];
+        foreach ($configured as $type) {
+            if (is_string($type) && $type !== '' && !str_contains($type, '*')
+                && $this->isAllowedMimeType($type, $global)) {
+                $allowed[] = $type;
+            }
+        }
+
+        return $allowed;
+    }
+
+    /** @return list<string> */
+    private function globalAllowedUploadMimeTypes(): array
     {
         $configured = $this->config['upload_allowed_mime_types'] ?? null;
         if (is_array($configured) && $configured !== []) {
